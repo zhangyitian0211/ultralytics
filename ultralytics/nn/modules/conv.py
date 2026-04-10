@@ -667,3 +667,51 @@ class Index(nn.Module):
             (torch.Tensor): Selected tensor.
         """
         return x[self.index]
+
+# === 毕设改进：新增 CBAM 注意力机制模块 ===
+import torch
+import torch.nn as nn
+
+class CBAM(nn.Module):
+    """CBAM: Convolutional Block Attention Module"""
+    # 重点：增加 c2 参数，这样 YOLO 的 [1024] 就会传给 c2，而不是 kernel_size
+    def __init__(self, c1, c2, k=7): 
+        super().__init__()
+        self.ca = ChannelAttention(c1)
+        self.sa = SpatialAttention(k)
+
+    def forward(self, x):
+        return self.sa(self.ca(x))
+
+class ChannelAttention(nn.Module):
+    """通道注意力模块"""
+    def __init__(self, channels, reduction=16):
+        super().__init__()
+        self.avg_pool = nn.AdaptiveAvgPool2d(1)
+        self.max_pool = nn.AdaptiveMaxPool2d(1)
+        self.fc = nn.Sequential(
+            nn.Linear(channels, channels // reduction, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels // reduction, channels, bias=False)
+        )
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x):
+        avg_out = self.fc(self.avg_pool(x).view(x.size(0), -1))
+        max_out = self.fc(self.max_pool(x).view(x.size(0), -1))
+        out = avg_out + max_out
+        return x * self.sigmoid(out).view(x.size(0), x.size(1), 1, 1)
+
+class SpatialAttention(nn.Module):
+    """空间注意力模块"""
+    def __init__(self, kernel_size=7):
+        super().__init__()
+        self.conv = nn.Conv2d(2, 1, kernel_size=kernel_size, padding=kernel_size//2, bias=False)
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x):
+        avg_out = torch.mean(x, dim=1, keepdim=True)
+        max_out, _ = torch.max(x, dim=1, keepdim=True)
+        out = torch.cat([avg_out, max_out], dim=1)
+        out = self.conv(out)
+        return x * self.sigmoid(out)

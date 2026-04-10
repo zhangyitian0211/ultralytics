@@ -6,6 +6,7 @@ import re
 import types
 from copy import deepcopy
 from pathlib import Path
+from ultralytics.nn.modules.conv import CBAM
 
 import torch
 import torch.nn as nn
@@ -1576,6 +1577,7 @@ def parse_model(d, ch, verbose=True):
         {
             Classify,
             Conv,
+            CBAM,
             ConvTranspose,
             GhostConv,
             Bottleneck,
