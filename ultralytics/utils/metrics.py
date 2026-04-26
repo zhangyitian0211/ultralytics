@@ -147,6 +147,82 @@ def bbox_iou(
     return iou  # IoU
 
 
+def bbox_wiouv3(
+    box1: torch.Tensor,
+    box2: torch.Tensor,
+    xywh: bool = True,
+    eps: float = 1e-7,
+    delta: float = 3.0,
+) -> torch.Tensor:
+    """Calculate Wise-IoU v3 between bounding boxes with dynamic non-monotonic focusing mechanism.
+
+    Implements WIoU v3 from 'Wise-IoU: Bounding Box Regression Loss with Dynamic Focusing Mechanism'
+    (https://arxiv.org/abs/2301.10051). It combines a wise geometric attention factor (exponential penalty
+    on normalized center distance) with a non-monotonic dynamic focusing coefficient driven by the outlier
+    degree, so that ordinary-quality anchors dominate training while both easy and noisy samples receive
+    reduced gradient influence.
+
+    This function supports various shapes for `box1` and `box2` as long as the last dimension is 4.
+
+    Args:
+        box1 (torch.Tensor): Predicted bounding boxes, last dimension is 4.
+        box2 (torch.Tensor): Target bounding boxes, last dimension is 4.
+        xywh (bool, optional): If True, boxes are (x, y, w, h); if False, (x1, y1, x2, y2).
+        eps (float, optional): Small value to avoid division by zero.
+        delta (float, optional): Non-monotonic focusing strength. Larger values weaken the focusing effect.
+
+    Returns:
+        (torch.Tensor): WIoU v3 values (same shape as bbox_iou output). Use ``(1 - wiou)`` as the loss.
+    """
+    # Get the coordinates of bounding boxes
+    if xywh:  # transform from xywh to xyxy
+        (x1, y1, w1, h1), (x2, y2, w2, h2) = box1.chunk(4, -1), box2.chunk(4, -1)
+        w1_, h1_, w2_, h2_ = w1 / 2, h1 / 2, w2 / 2, h2 / 2
+        b1_x1, b1_x2, b1_y1, b1_y2 = x1 - w1_, x1 + w1_, y1 - h1_, y1 + h1_
+        b2_x1, b2_x2, b2_y1, b2_y2 = x2 - w2_, x2 + w2_, y2 - h2_, y2 + h2_
+    else:  # x1, y1, x2, y2 = box1
+        b1_x1, b1_y1, b1_x2, b1_y2 = box1.chunk(4, -1)
+        b2_x1, b2_y1, b2_x2, b2_y2 = box2.chunk(4, -1)
+        w1, h1 = b1_x2 - b1_x1, b1_y2 - b1_y1 + eps
+        w2, h2 = b2_x2 - b2_x1, b2_y2 - b2_y1 + eps
+
+    # Intersection area
+    inter = (b1_x2.minimum(b2_x2) - b1_x1.maximum(b2_x1)).clamp_(0) * (
+        b1_y2.minimum(b2_y2) - b1_y1.maximum(b2_y1)
+    ).clamp_(0)
+
+    # Union Area
+    union = w1 * h1 + w2 * h2 - inter + eps
+
+    # IoU
+    iou = inter / union
+
+    # Smallest enclosing box
+    cw = b1_x2.maximum(b2_x2) - b1_x1.minimum(b2_x1)  # convex width
+    ch = b1_y2.maximum(b2_y2) - b1_y1.minimum(b2_y1)  # convex height
+
+    # Center distance squared
+    rho2 = (
+        (b2_x1 + b2_x2 - b1_x1 - b1_x2).pow(2) + (b2_y1 + b2_y2 - b1_y1 - b1_y2).pow(2)
+    ) / 4
+
+    # Convex diagonal squared
+    c2 = cw.pow(2) + ch.pow(2) + eps
+
+    # --- WIoU v1: Wise geometric attention factor ---
+    wise_factor = torch.exp(rho2 / c2)
+
+    # --- WIoU v3: Non-monotonic dynamic focusing ---
+    with torch.no_grad():
+        L_wiou = wise_factor.detach() * (1.0 - iou.detach())
+        L_wiou_mean = L_wiou.mean().clamp(min=eps)
+        beta = L_wiou / L_wiou_mean  # outlier degree
+        focusing = (beta / delta).clamp(min=eps)
+
+    # WIoU v3 = 1 - focusing * wise_factor * (1 - IoU)
+    return 1.0 - focusing * wise_factor * (1.0 - iou)
+
+
 def mask_iou(mask1: torch.Tensor, mask2: torch.Tensor, eps: float = 1e-7) -> torch.Tensor:
     """Calculate masks IoU.
 

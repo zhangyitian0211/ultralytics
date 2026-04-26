@@ -61,8 +61,6 @@ from .block import (
     TorchVision,
 )
 from .conv import (
-    CBAM,
-    ChannelAttention,
     Concat,
     Conv,
     Conv2,
@@ -74,7 +72,6 @@ from .conv import (
     Index,
     LightConv,
     RepConv,
-    SpatialAttention,
 )
 from .head import (
     OBB,
@@ -113,7 +110,6 @@ __all__ = (
     "C2PSA",
     "C3",
     "C3TR",
-    "CBAM",
     "CIB",
     "DFL",
     "ELAN1",
@@ -140,7 +136,6 @@ __all__ = (
     "C3x",
     "CBFuse",
     "CBLinear",
-    "ChannelAttention",
     "Classify",
     "Concat",
     "ContrastiveHead",
@@ -177,7 +172,6 @@ __all__ = (
     "SCDown",
     "Segment",
     "Segment26",
-    "SpatialAttention",
     "TorchVision",
     "TransformerBlock",
     "TransformerEncoderLayer",

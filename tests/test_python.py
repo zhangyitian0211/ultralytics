@@ -551,8 +551,8 @@ def test_utils_patches_torch_save(tmp_path):
 
 
 def test_nn_modules_conv():
-    """Test Convolutional Neural Network modules including CBAM, Conv2, and ConvTranspose."""
-    from ultralytics.nn.modules.conv import CBAM, Conv2, ConvTranspose, DWConvTranspose2d, Focus
+    """Test Convolutional Neural Network modules including Conv2, and ConvTranspose."""
+    from ultralytics.nn.modules.conv import Conv2, ConvTranspose, DWConvTranspose2d, Focus
 
     c1, c2 = 8, 16  # input and output channels
     x = torch.zeros(4, c1, 10, 10)  # BCHW
@@ -561,7 +561,6 @@ def test_nn_modules_conv():
     DWConvTranspose2d(c1, c2)(x)
     ConvTranspose(c1, c2)(x)
     Focus(c1, c2)(x)
-    CBAM(c1)(x)
 
     # Fuse ops
     m = Conv2(c1, c2)

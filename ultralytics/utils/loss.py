@@ -14,7 +14,7 @@ from ultralytics.utils.ops import crop_mask, xywh2xyxy, xyxy2xywh
 from ultralytics.utils.tal import RotatedTaskAlignedAssigner, TaskAlignedAssigner, dist2bbox, dist2rbox, make_anchors
 from ultralytics.utils.torch_utils import autocast
 
-from .metrics import bbox_iou, probiou
+from .metrics import bbox_iou, bbox_wiouv3, probiou
 from .tal import bbox2dist, rbox2dist
 
 
@@ -107,12 +107,18 @@ class DFLoss(nn.Module):
 
 
 class BboxLoss(nn.Module):
-    """Criterion class for computing training losses for bounding boxes."""
+    """Criterion class for computing training losses for bounding boxes using Wise-IoU v3."""
 
-    def __init__(self, reg_max: int = 16):
-        """Initialize the BboxLoss module with regularization maximum and DFL settings."""
+    def __init__(self, reg_max: int = 16, wiou_delta: float = 3.0):
+        """Initialize the BboxLoss module with regularization maximum, DFL settings and WIoU v3 delta.
+
+        Args:
+            reg_max (int): Maximum value for DFL regularization bins.
+            wiou_delta (float): Non-monotonic focusing strength for WIoU v3.
+        """
         super().__init__()
         self.dfl_loss = DFLoss(reg_max) if reg_max > 1 else None
+        self.wiou_delta = wiou_delta
 
     def forward(
         self,
@@ -126,9 +132,9 @@ class BboxLoss(nn.Module):
         imgsz: torch.Tensor,
         stride: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute IoU and DFL losses for bounding boxes."""
+        """Compute WIoU v3 and DFL losses for bounding boxes."""
         weight = target_scores.sum(-1)[fg_mask].unsqueeze(-1)
-        iou = bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
+        iou = bbox_wiouv3(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, delta=self.wiou_delta)
         loss_iou = ((1.0 - iou) * weight).sum() / target_scores_sum
 
         # DFL loss
@@ -333,8 +339,15 @@ class KeypointLoss(nn.Module):
 class v8DetectionLoss:
     """Criterion class for computing training losses for YOLOv8 object detection."""
 
-    def __init__(self, model, tal_topk: int = 10, tal_topk2: int | None = None):  # model must be de-paralleled
-        """Initialize v8DetectionLoss with model parameters and task-aligned assignment settings."""
+    def __init__(self, model, tal_topk: int = 10, tal_topk2: int | None = None, wiou_delta: float = 3.0):  # model must be de-paralleled
+        """Initialize v8DetectionLoss with model parameters and task-aligned assignment settings.
+
+        Args:
+            model: De-paralleled model instance.
+            tal_topk (int): Top-k value for TaskAlignedAssigner.
+            tal_topk2 (int | None): Secondary top-k value for TaskAlignedAssigner.
+            wiou_delta (float): Non-monotonic focusing strength for WIoU v3 in BboxLoss.
+        """
         device = next(model.parameters()).device  # get model device
         h = model.args  # hyperparameters
 
@@ -362,7 +375,7 @@ class v8DetectionLoss:
             stride=self.stride.tolist(),
             topk2=tal_topk2,
         )
-        self.bbox_loss = BboxLoss(m.reg_max).to(device)
+        self.bbox_loss = BboxLoss(m.reg_max, wiou_delta=wiou_delta).to(device)
         self.proj = torch.arange(m.reg_max, dtype=torch.float, device=device)
 
     def preprocess(self, targets: torch.Tensor, batch_size: int, scale_tensor: torch.Tensor) -> torch.Tensor:
