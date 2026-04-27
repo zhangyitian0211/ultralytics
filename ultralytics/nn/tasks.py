@@ -28,6 +28,7 @@ from ultralytics.nn.modules import (
     A2C2f,
     AConv,
     ADown,
+    BiFPN_Concat,
     Bottleneck,
     BottleneckCSP,
     C2f,
@@ -1680,6 +1681,13 @@ def parse_model(d, ch, verbose=True):
             args = [ch[f]]
         elif m is Concat:
             c2 = sum(ch[x] for x in f)
+        elif m is BiFPN_Concat:
+            # BiFPN 加权融合：收集各输入的通道数，输出通道数由 YAML args[0] 指定
+            c1s = [ch[x] for x in f]
+            c2 = args[0]
+            if c2 != nc:  # 应用 width 缩放
+                c2 = make_divisible(min(c2, max_channels) * width, 8)
+            args = [c1s, c2]  # c1s: 各输入通道数列表, c2: 输出通道数
         elif m in frozenset(
             {
                 Detect,

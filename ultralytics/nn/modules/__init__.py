@@ -34,6 +34,7 @@ from .block import (
     AConv,
     ADown,
     Attention,
+    BiFPN_Concat,
     BNContrastiveHead,
     Bottleneck,
     BottleneckCSP,
@@ -106,6 +107,7 @@ from .transformer import (
 
 __all__ = (
     "AIFI",
+    "BiFPN_Concat",
     "C1",
     "C2",
     "C2PSA",

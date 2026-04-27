@@ -13,6 +13,7 @@ from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, autopad
 from .transformer import TransformerBlock
 
 __all__ = (
+    "BiFPN_Concat",
     "C1",
     "C2",
     "C2PSA",
@@ -2070,3 +2071,67 @@ class RealNVP(nn.Module):
             self.float()
         z, log_det = self.backward_p(x)
         return self.prior.log_prob(z) + log_det
+
+
+class BiFPN_Concat(nn.Module):
+    """BiFPN 加权双向特征金字塔融合模块 (Weighted Bidirectional Feature Pyramid Network Concat).
+
+    使用快速规范化融合（Fast Normalized Fusion）对多个输入特征图进行加权融合，替代普通的 Concat 操作。
+    每个输入特征图对应一个可学习的权重 w_i >= 0，融合公式为：
+        Output = sum(w_i * I_i) / (epsilon + sum(w_i))
+    其中 epsilon 是一个极小值，防止除零。
+
+    当输入特征图的通道数不一致时，模块会使用 1x1 卷积将所有输入对齐到统一的输出通道数 c2，
+    确保加权求和的维度匹配。
+
+    Reference: EfficientDet (https://arxiv.org/abs/1911.09070)
+
+    Attributes:
+        w (nn.Parameter): 可学习的融合权重，形状为 (n,)，n 为输入特征图的数量。
+        epsilon (float): 数值稳定性常数，防止分母为零。
+        align_convs (nn.ModuleList): 通道对齐卷积列表，对齐各输入到 c2 通道数。
+    """
+
+    def __init__(self, c1s, c2, epsilon=1e-4):
+        """初始化 BiFPN_Concat 模块.
+
+        Args:
+            c1s (list[int]): 各输入特征图的通道数列表。
+            c2 (int): 输出通道数（所有输入将被对齐到此通道数后进行加权融合）。
+            epsilon (float): 数值稳定性常数，防止分母为零。
+        """
+        super().__init__()
+        self.epsilon = epsilon
+        self.c2 = c2
+        # 初始化可学习权重，每个输入对应一个权重，初始值为 1.0（均匀权重）
+        self.w = nn.Parameter(torch.ones(len(c1s), dtype=torch.float32), requires_grad=True)
+        # 通道对齐: 对每个输入，若通道数 != c2 则使用 1x1 Conv 进行投影，否则使用 Identity
+        self.align_convs = nn.ModuleList(
+            [nn.Conv2d(c1, c2, 1, bias=False) if c1 != c2 else nn.Identity() for c1 in c1s]
+        )
+
+    def forward(self, x: list[torch.Tensor]) -> torch.Tensor:
+        """对多个输入特征图进行加权融合.
+
+        快速规范化融合计算流程:
+        1. 通道对齐: 使用 1x1 Conv 将所有输入对齐到 c2 通道数
+        2. 对权重取 ReLU，确保 w_i >= 0
+        3. 计算归一化权重: w_i' = ReLU(w_i) / (epsilon + sum(ReLU(w_j)))
+        4. 加权求和: Output = sum(w_i' * aligned_i)
+
+        Args:
+            x (list[torch.Tensor]): 输入特征图列表，每个特征图形状为 (B, C_i, H, W)。
+                                     所有特征图的空间尺寸 (H, W) 必须相同（需提前完成尺度对齐）。
+
+        Returns:
+            (torch.Tensor): 加权融合后的特征图，形状为 (B, c2, H, W)。
+        """
+        # 步骤 1: 通道对齐 — 将每个输入投影到 c2 通道数
+        aligned = [self.align_convs[i](x[i]) for i in range(len(x))]
+        # 步骤 2: 对权重取 ReLU，确保所有权重非负
+        w = F.relu(self.w)
+        # 步骤 3: 计算归一化权重（快速规范化融合公式的分母）
+        w_sum = w.sum() + self.epsilon  # 分母: epsilon + sum(w_i)
+        # 步骤 4: 加权求和 — w[i] / w_sum 为第 i 个输入的归一化权重
+        # Output = sum(w_i * I_i) / (epsilon + sum(w_i))
+        return sum(w[i] / w_sum * aligned[i] for i in range(len(aligned)))

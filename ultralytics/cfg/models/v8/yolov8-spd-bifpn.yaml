@@ -1,0 +1,63 @@
+# Ultralytics AGPL-3.0 License - https://ultralytics.com/license
+
+# YOLOv8 + SPD-Conv + BiFPN 目标检测模型
+# Backbone: 使用 SPD-Conv 替代 stride-2 卷积，实现无损下采样
+# Neck: 使用 BiFPN (加权双向特征金字塔) 替代普通 Concat，实现自适应特征融合
+# 适用于红外小目标检测等场景
+
+# Parameters
+nc: 80 # number of classes
+scales:
+  # [depth, width, max_channels]
+  n: [0.33, 0.25, 1024]
+  s: [0.33, 0.50, 1024]
+  m: [0.67, 0.75, 768]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.25, 512]
+
+# YOLOv8-SPD Backbone (保持现有 SPD-Conv 结构)
+# SPDConv 使用 space-to-depth 变换替代 stride-2 卷积，避免下采样时的信息丢失
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, Conv, [64, 3, 2]]       # 0-P1/2
+  - [-1, 1, SPDConv, [128]]         # 1-P2/4  SPD-Conv 无损下采样
+  - [-1, 3, C2f, [128, True]]       # 2
+  - [-1, 1, SPDConv, [256]]         # 3-P3/8  SPD-Conv 无损下采样
+  - [-1, 6, C2f, [256, True]]       # 4       P3 特征层
+  - [-1, 1, SPDConv, [512]]         # 5-P4/16 SPD-Conv 无损下采样
+  - [-1, 6, C2f, [512, True]]       # 6       P4 特征层
+  - [-1, 1, SPDConv, [1024]]        # 7-P5/32 SPD-Conv 无损下采样
+  - [-1, 3, C2f, [1024, True]]      # 8       P5 特征层
+  - [-1, 1, SPPF, [1024, 5]]        # 9       空间金字塔池化
+
+# BiFPN Neck: 双向特征金字塔网络
+# Top-down 路径: P5 -> P4 -> P3 (高层语义信息向低层传递)
+# Bottom-up 路径: P3 -> P4 -> P5 (低层细节信息向高层传递)
+# BiFPN_Concat args: [输出通道数] — 内部自动对齐各输入的通道数
+head:
+  # ========== Top-down 路径 (自顶向下) ==========
+
+  # P5 -> P4: 上采样 P5 后与 P4 加权融合
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]                 # 10  P5 上采样到 P4 尺度
+  - [[-1, 6], 1, BiFPN_Concat, [512]]   # 11  BiFPN 加权融合 (上采样P5 + Backbone P4) -> 512ch
+  - [-1, 3, C2f, [512]]                                        # 12  融合后特征提取 -> P4_td
+
+  # P4_td -> P3: 上采样 P4_td 后与 P3 加权融合
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]                 # 13  P4_td 上采样到 P3 尺度
+  - [[-1, 4], 1, BiFPN_Concat, [256]]   # 14  BiFPN 加权融合 (上采样P4_td + Backbone P3) -> 256ch
+  - [-1, 3, C2f, [256]]                                        # 15  融合后特征提取 -> P3_out (P3/8-small)
+
+  # ========== Bottom-up 路径 (自底向上) ==========
+
+  # P3_out -> P4: 下采样 P3_out 后与 P4_td 和 Backbone P4 加权融合
+  - [-1, 1, Conv, [256, 3, 2]]                                 # 16  P3_out 下采样到 P4 尺度
+  - [[-1, 12, 6], 1, BiFPN_Concat, [512]] # 17  BiFPN 三路加权融合 (下采样P3 + P4_td + Backbone P4) -> 512ch
+  - [-1, 3, C2f, [512]]                                        # 18  融合后特征提取 -> P4_out (P4/16-medium)
+
+  # P4_out -> P5: 下采样 P4_out 后与 SPPF 输出加权融合
+  - [-1, 1, Conv, [512, 3, 2]]                                 # 19  P4_out 下采样到 P5 尺度
+  - [[-1, 9], 1, BiFPN_Concat, [1024]]  # 20  BiFPN 加权融合 (下采样P4 + SPPF P5) -> 1024ch
+  - [-1, 3, C2f, [1024]]                                       # 21  融合后特征提取 -> P5_out (P5/32-large)
+
+  # ========== Detect Head ==========
+  - [[15, 18, 21], 1, Detect, [nc]]                            # 22  Detect(P3, P4, P5)
