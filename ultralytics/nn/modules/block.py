@@ -13,6 +13,7 @@ from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, autopad
 from .transformer import TransformerBlock
 
 __all__ = (
+    "BiFPN_Concat",
     "C1",
     "C2",
     "C2PSA",
@@ -2071,3 +2072,50 @@ class RealNVP(nn.Module):
             self.float()
         z, log_det = self.backward_p(x)
         return self.prior.log_prob(z) + log_det
+
+
+class BiFPN_Concat(nn.Module):
+    """BiFPN weighted feature fusion with learnable weights.
+
+    Implements fast normalized fusion from the BiFPN paper (EfficientDet: Scalable and Efficient
+    Object Detection, https://arxiv.org/abs/1911.09070). Each input feature map is assigned a
+    learnable scalar weight, and the fusion uses fast normalized weighting:
+        output = sum(w_i * x_i) / (sum(w_i) + eps)
+
+    Attributes:
+        w (nn.Parameter): Learnable fusion weights, one per input feature map.
+        n (int): Number of input feature maps.
+        d (int): Dimension along which to concatenate (not used in weighted sum mode).
+        eps (float): Small constant for numerical stability.
+    """
+
+    def __init__(self, dimension=1, n=2, eps=1e-4):
+        """Initialize BiFPN_Concat module.
+
+        Args:
+            dimension (int): Dimension along which to concatenate tensors.
+            n (int): Number of input feature maps to fuse.
+            eps (float): Small constant for numerical stability in weight normalization.
+        """
+        super().__init__()
+        self.d = dimension
+        self.n = n
+        self.eps = eps
+        # Learnable weights initialized to 1.0 for balanced start
+        self.w = nn.Parameter(torch.ones(n, dtype=torch.float32), requires_grad=True)
+
+    def forward(self, x: list[torch.Tensor]):
+        """Apply fast normalized weighted fusion to input tensors.
+
+        Each tensor is weighted by a ReLU-activated learnable weight, then summed and normalized.
+        All input tensors must have the same spatial dimensions.
+
+        Args:
+            x (list[torch.Tensor]): List of input tensors to fuse.
+
+        Returns:
+            (torch.Tensor): Weighted fused tensor.
+        """
+        # Fast normalized fusion: w_i = ReLU(w_i) / (sum(ReLU(w_j)) + eps)
+        w = F.relu(self.w)
+        return torch.sum(torch.stack([w[i] * x[i] for i in range(self.n)], dim=0), dim=0) / (w.sum() + self.eps)

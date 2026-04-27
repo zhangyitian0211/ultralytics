@@ -28,6 +28,7 @@ from ultralytics.nn.modules import (
     A2C2f,
     AConv,
     ADown,
+    BiFPN_Concat,
     Bottleneck,
     BottleneckCSP,
     C2f,
@@ -1678,6 +1679,9 @@ def parse_model(d, ch, verbose=True):
             args = [ch[f]]
         elif m is Concat:
             c2 = sum(ch[x] for x in f)
+        elif m is BiFPN_Concat:
+            c2 = max(ch[x] for x in f)
+            args = [args[0], len(f)]  # [dimension, number of inputs]
         elif m in frozenset(
             {
                 Detect,
