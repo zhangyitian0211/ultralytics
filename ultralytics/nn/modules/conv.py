@@ -10,8 +10,6 @@ import torch
 import torch.nn as nn
 
 __all__ = (
-    "CBAM",
-    "ChannelAttention",
     "Concat",
     "Conv",
     "Conv2",
@@ -23,7 +21,7 @@ __all__ = (
     "Index",
     "LightConv",
     "RepConv",
-    "SpatialAttention",
+    "SPDConv",
 )
 
 
@@ -509,108 +507,52 @@ class RepConv(nn.Module):
             self.__delattr__("id_tensor")
 
 
-class ChannelAttention(nn.Module):
-    """Channel-attention module for feature recalibration.
+class SPDConv(nn.Module):
+    """Space-to-Depth Convolution module for lossless downsampling.
 
-    Applies attention weights to channels based on global average pooling.
+    Replaces stride-2 convolutions by rearranging spatial blocks into the channel dimension (space-to-depth)
+    followed by a stride-1 convolution. This avoids information loss caused by strided convolution, which is
+    critical for detecting small objects in infrared imagery.
 
-    Attributes:
-        pool (nn.AdaptiveAvgPool2d): Global average pooling.
-        fc (nn.Conv2d): Fully connected layer implemented as 1x1 convolution.
-        act (nn.Sigmoid): Sigmoid activation for attention weights.
-
-    References:
-        https://github.com/open-mmlab/mmdetection/tree/v3.0.0rc1/configs/rtmdet
-    """
-
-    def __init__(self, channels: int) -> None:
-        """Initialize Channel-attention module.
-
-        Args:
-            channels (int): Number of input channels.
-        """
-        super().__init__()
-        self.pool = nn.AdaptiveAvgPool2d(1)
-        self.fc = nn.Conv2d(channels, channels, 1, 1, 0, bias=True)
-        self.act = nn.Sigmoid()
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Apply channel attention to input tensor.
-
-        Args:
-            x (torch.Tensor): Input tensor.
-
-        Returns:
-            (torch.Tensor): Channel-attended output tensor.
-        """
-        return x * self.act(self.fc(self.pool(x)))
-
-
-class SpatialAttention(nn.Module):
-    """Spatial-attention module for feature recalibration.
-
-    Applies attention weights to spatial dimensions based on channel statistics.
+    Reference: https://arxiv.org/abs/2208.03641
 
     Attributes:
-        cv1 (nn.Conv2d): Convolution layer for spatial attention.
-        act (nn.Sigmoid): Sigmoid activation for attention weights.
+        conv (Conv): Standard Conv module (stride=1) applied after space-to-depth rearrangement.
     """
 
-    def __init__(self, kernel_size=7):
-        """Initialize Spatial-attention module.
-
-        Args:
-            kernel_size (int): Size of the convolutional kernel (3 or 7).
-        """
-        super().__init__()
-        assert kernel_size in {3, 7}, "kernel size must be 3 or 7"
-        padding = 3 if kernel_size == 7 else 1
-        self.cv1 = nn.Conv2d(2, 1, kernel_size, padding=padding, bias=False)
-        self.act = nn.Sigmoid()
-
-    def forward(self, x):
-        """Apply spatial attention to input tensor.
-
-        Args:
-            x (torch.Tensor): Input tensor.
-
-        Returns:
-            (torch.Tensor): Spatial-attended output tensor.
-        """
-        return x * self.act(self.cv1(torch.cat([torch.mean(x, 1, keepdim=True), torch.max(x, 1, keepdim=True)[0]], 1)))
-
-
-class CBAM(nn.Module):
-    """Convolutional Block Attention Module.
-
-    Combines channel and spatial attention mechanisms for comprehensive feature refinement.
-
-    Attributes:
-        channel_attention (ChannelAttention): Channel attention module.
-        spatial_attention (SpatialAttention): Spatial attention module.
-    """
-
-    def __init__(self, c1, kernel_size=7):
-        """Initialize CBAM with given parameters.
+    def __init__(self, c1, c2, k=3, s=1, p=None, g=1, act=True):
+        """Initialize SPDConv module.
 
         Args:
             c1 (int): Number of input channels.
-            kernel_size (int): Size of the convolutional kernel for spatial attention.
+            c2 (int): Number of output channels.
+            k (int): Kernel size for the convolution after space-to-depth.
+            s (int): Stride for the convolution (typically 1).
+            p (int, optional): Padding.
+            g (int): Groups.
+            act (bool | nn.Module): Activation function.
         """
         super().__init__()
-        self.channel_attention = ChannelAttention(c1)
-        self.spatial_attention = SpatialAttention(kernel_size)
+        # After space-to-depth with block_size=2, channels multiply by 4
+        self.conv = Conv(c1 * 4, c2, k=k, s=s, p=p, g=g, act=act)
 
     def forward(self, x):
-        """Apply channel and spatial attention sequentially to input tensor.
+        """Apply space-to-depth transform followed by convolution.
 
         Args:
-            x (torch.Tensor): Input tensor.
+            x (torch.Tensor): Input tensor of shape (B, C, H, W). H and W should be even.
 
         Returns:
-            (torch.Tensor): Attended output tensor.
+            (torch.Tensor): Output tensor of shape (B, c2, H/2, W/2).
         """
-        return self.spatial_attention(self.channel_attention(x))
+        # Space-to-depth: (B, C, H, W) -> (B, 4C, H/2, W/2)
+        x = torch.cat([
+            x[..., ::2, ::2],    # top-left
+            x[..., 1::2, ::2],   # bottom-left
+            x[..., ::2, 1::2],   # top-right
+            x[..., 1::2, 1::2],  # bottom-right
+        ], dim=1)
+        return self.conv(x)
 
 
 class Concat(nn.Module):

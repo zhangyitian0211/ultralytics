@@ -1,0 +1,53 @@
+# Ultralytics YOLOv8 + SPD-Conv (Model B) for infrared small-object detection
+# Replaces all stride-2 Conv in the backbone with SPDConv (Space-to-Depth + Conv)
+# to prevent feature loss during downsampling.
+#
+# SPDConv flow:  input (B, c1, H, W)
+#   -> space_to_depth: (B, c1*4, H/2, W/2)
+#   -> Conv(c1*4, c2, k=3, s=1): (B, c2, H/2, W/2)
+#
+# Reference: https://arxiv.org/abs/2208.03641
+
+# Parameters
+nc: 80 # number of classes
+scales:
+  # [depth, width, max_channels]
+  n: [0.33, 0.25, 1024]
+  s: [0.33, 0.50, 1024]
+  m: [0.67, 0.75, 768]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.25, 512]
+
+# YOLOv8-SPD backbone
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, SPDConv, [64, 3]]   # 0-P1/2   SPD replaces Conv stride-2
+  - [-1, 1, SPDConv, [128, 3]]  # 1-P2/4   SPD replaces Conv stride-2
+  - [-1, 3, C2f, [128, True]]
+  - [-1, 1, SPDConv, [256, 3]]  # 3-P3/8   SPD replaces Conv stride-2
+  - [-1, 6, C2f, [256, True]]
+  - [-1, 1, SPDConv, [512, 3]]  # 5-P4/16  SPD replaces Conv stride-2
+  - [-1, 6, C2f, [512, True]]
+  - [-1, 1, SPDConv, [1024, 3]] # 7-P5/32  SPD replaces Conv stride-2
+  - [-1, 3, C2f, [1024, True]]
+  - [-1, 1, SPPF, [1024, 5]]    # 9
+
+# YOLOv8-SPD head (unchanged - keeps stride-2 Conv for upsampling path)
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 6], 1, Concat, [1]]   # cat backbone P4
+  - [-1, 3, C2f, [512]]         # 12
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 4], 1, Concat, [1]]   # cat backbone P3
+  - [-1, 3, C2f, [256]]         # 15 (P3/8-small)
+
+  - [-1, 1, Conv, [256, 3, 2]]
+  - [[-1, 12], 1, Concat, [1]]  # cat head P4
+  - [-1, 3, C2f, [512]]         # 18 (P4/16-medium)
+
+  - [-1, 1, Conv, [512, 3, 2]]
+  - [[-1, 9], 1, Concat, [1]]   # cat head P5
+  - [-1, 3, C2f, [1024]]        # 21 (P5/32-large)
+
+  - [[15, 18, 21], 1, Detect, [nc]] # Detect(P3, P4, P5)
